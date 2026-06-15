@@ -7,24 +7,6 @@ include_once(PHPWG_ROOT_PATH . 'admin/include/functions_plugins.inc.php');
 
 check_status(ACCESS_ADMINISTRATOR);
 
-// ---------------------------------------------------------------------------
-// AJAX: live credit balance check — returns JSON and exits
-// ---------------------------------------------------------------------------
-if (!empty($_GET['ajax']) && $_GET['ajax'] === 'check_credits') {
-  include_once(PHPWG_PLUGINS_PATH . 'pedra_ai/include/pedra_api.class.php');
-  $api_key = $conf['pedra_ai_api_key'] ?? '';
-  if (empty($api_key)) {
-    header('Content-Type: application/json');
-    echo json_encode(['success' => false, 'error' => 'API key not configured']);
-    exit();
-  }
-  $client = new PedraApiClient($api_key);
-  $result = $client->getCredits();
-  header('Content-Type: application/json');
-  echo json_encode($result);
-  exit();
-}
-
 $operations = unserialize(PEDRA_AI_OPERATIONS);
 
 // ---------------------------------------------------------------------------
@@ -48,24 +30,18 @@ if (!empty($_POST) && isset($_POST['pedra_submit'])) {
     $suffix = '_pedra';
   }
 
-  // Credits: empty string means "not tracked" (null); otherwise must be non-negative integer
-  $credits_raw = trim($_POST['pedra_ai_credits'] ?? '');
-  $credits     = ($credits_raw !== '') ? max(0, (int) $credits_raw) : null;
-
-  conf_update_param('pedra_ai_api_key',      $api_key,                                  true);
-  conf_update_param('pedra_ai_default_op',   $default_op,                               true);
-  conf_update_param('pedra_ai_save_mode',    $save_mode,                                true);
-  conf_update_param('pedra_ai_suffix',       $suffix,                                   true);
-  conf_update_param('pedra_ai_credits',      $credits !== null ? (string) $credits : '', true);
-  conf_update_param('pedra_ai_server_url',   $server_url,                               true);
-  conf_update_param('pedra_ai_server_token', $server_token,                             true);
+  conf_update_param('pedra_ai_api_key',      $api_key,     true);
+  conf_update_param('pedra_ai_default_op',   $default_op,  true);
+  conf_update_param('pedra_ai_save_mode',    $save_mode,   true);
+  conf_update_param('pedra_ai_suffix',       $suffix,      true);
+  conf_update_param('pedra_ai_server_url',   $server_url,  true);
+  conf_update_param('pedra_ai_server_token', $server_token, true);
 
   // Refresh $conf so template sees new values immediately
   $conf['pedra_ai_api_key']      = $api_key;
   $conf['pedra_ai_default_op']   = $default_op;
   $conf['pedra_ai_save_mode']    = $save_mode;
   $conf['pedra_ai_suffix']       = $suffix;
-  $conf['pedra_ai_credits']      = $credits !== null ? (string) $credits : '';
   $conf['pedra_ai_server_url']   = $server_url;
   $conf['pedra_ai_server_token'] = $server_token;
 
@@ -82,19 +58,21 @@ $template->set_filenames([
   'pedra_ai_config' => PHPWG_PLUGINS_PATH . 'pedra_ai/admin/tpl/pedra_ai_config.tpl',
 ]);
 
-$credits_conf  = $conf['pedra_ai_credits'] ?? '';
-$credits_ajax_url = get_root_url() . 'admin.php?page=plugin&section=pedra_ai/admin/pedra_ai_config.php&ajax=check_credits';
+$jobs_credits_url = get_absolute_root_url() . 'plugins/pedra_ai/jobs.php?credits=1';
 
 $template->assign([
   'pedra_ai_api_key'      => $conf['pedra_ai_api_key']      ?? '',
   'pedra_ai_default_op'   => $conf['pedra_ai_default_op']   ?? 'enhance',
   'pedra_ai_save_mode'    => $conf['pedra_ai_save_mode']     ?? 'new',
   'pedra_ai_suffix'       => $conf['pedra_ai_suffix']        ?? '_pedra',
-  'pedra_ai_credits'      => ($credits_conf !== '') ? (int) $credits_conf : null,
   'pedra_ai_server_url'   => $conf['pedra_ai_server_url']   ?? '',
   'pedra_ai_server_token' => $conf['pedra_ai_server_token'] ?? '',
   'pedra_ai_operations'        => $operations,
-  'PEDRA_AI_CREDITS_AJAX_URL'  => $credits_ajax_url,
+  'PEDRA_AI_JOBS_CREDITS_URL'  => $jobs_credits_url,
+  'JS_CHECKING'                => json_encode(l10n('Checking…')),
+  'JS_CREDITS_REMAINING'       => json_encode(l10n('credits remaining')),
+  'JS_COULD_NOT_FETCH'         => json_encode(l10n('Could not fetch credits')),
+  'JS_REFRESH_FROM_API'        => json_encode(l10n('Refresh from API')),
   'F_ACTION'                   => $action,
   'PWG_TOKEN'                  => get_pwg_token(),
 ]);

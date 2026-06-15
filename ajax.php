@@ -18,7 +18,9 @@ if (!is_admin()) {
   exit;
 }
 
-if (empty($_POST['pwg_token']) || get_pwg_token() !== $_POST['pwg_token']) {
+$received_token = $_POST['pwg_token'] ?? '';
+$expected_token = hash_hmac('md5', $conf['pedra_ai_api_key'] ?? '', $conf['secret_key']);
+if (!hash_equals($expected_token, $received_token)) {
   http_response_code(403);
   echo json_encode(['stat' => 'fail', 'message' => 'Invalid token']);
   exit;
@@ -102,7 +104,6 @@ if (in_array($operation, $video_ops, true)) {
     null,
     null,
     null,
-    'Medium',
     $job_id
   );
 

@@ -29,25 +29,13 @@
       </li>
 
       <li>
-        <label>
-          {'Remaining credits'|@translate}
-          <input
-            type="number"
-            id="pedra_ai_credits_input"
-            name="pedra_ai_credits"
-            value="{if $pedra_ai_credits !== null}{$pedra_ai_credits|intval}{/if}"
-            min="0"
-            size="10"
-            placeholder="—"
-            style="width:100px"
-          >
-        </label>
-        <button type="button" id="pedra_check_credits_btn" style="margin-left:8px">
+        <label>{'Remaining credits'|@translate}</label>
+        <button type="button" id="pedra_check_credits_btn" style="margin-left:0">
           {'Refresh from API'|@translate} ↻
         </button>
         <span id="pedra_credits_result" style="margin-left:10px;font-weight:bold"></span>
         <span class="hint" style="display:block;margin-top:4px">
-          {'Update manually after each credit purchase. The plugin decrements automatically after each successful job.'|@translate}
+          {'Credits will be fetched automatically when you open the ⚡ widget.'|@translate}
         </span>
       </li>
     </ul>
@@ -172,30 +160,34 @@
 
 <script>
 (function($) {
+  var msgChecking       = {$JS_CHECKING};
+  var msgCredits        = {$JS_CREDITS_REMAINING};
+  var msgCouldNotFetch  = {$JS_COULD_NOT_FETCH};
+  var msgRefresh        = {$JS_REFRESH_FROM_API};
+  var jobsCreditsUrl    = {$PEDRA_AI_JOBS_CREDITS_URL|escape:'javascript'|json_encode};
+
   $('#pedra_check_credits_btn').on('click', function() {
     var $btn    = $(this);
     var $result = $('#pedra_credits_result');
-    var $input  = $('#pedra_ai_credits_input');
 
-    $btn.prop('disabled', true).text({'Checking…'|@translate});
+    $btn.prop('disabled', true).text(msgChecking);
     $result.css('color', '').text('');
 
-    $.getJSON({$PEDRA_AI_CREDITS_AJAX_URL|escape:'javascript'|json_encode})
+    $.getJSON(jobsCreditsUrl)
       .done(function(data) {
-        if (data.success) {
-          $input.val(data.creditsRemaining);
+        if (data.stat === 'ok' && data.live_credits !== null && data.live_credits !== undefined) {
           $result.css('color', '#3a7d44').text(
-            data.creditsRemaining + ' {'credits remaining'|@translate} (' + data.plan + ')'
+            data.live_credits + ' ' + msgCredits + ' (' + data.live_plan + ')'
           );
         } else {
-          $result.css('color', '#c0392b').text('✗ ' + (data.error || '{'Could not fetch credits'|@translate}'));
+          $result.css('color', '#c0392b').text('✗ ' + msgCouldNotFetch);
         }
       })
       .fail(function() {
-        $result.css('color', '#c0392b').text('✗ {'Could not fetch credits'|@translate}');
+        $result.css('color', '#c0392b').text('✗ ' + msgCouldNotFetch);
       })
       .always(function() {
-        $btn.prop('disabled', false).text('{'Refresh from API'|@translate} ↻');
+        $btn.prop('disabled', false).text(msgRefresh + ' ↻');
       });
   });
 })(jQuery);

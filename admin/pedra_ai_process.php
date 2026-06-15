@@ -136,7 +136,7 @@ function pedra_ai_process_collection(array $collection): void
         $new_image_id = pedra_ai_save_as_new_image($image_id, $tmp_path, $suffix);
       }
 
-      pedra_ai_log_job($image_id, $operation, 'done', $result_url, null, $new_image_id, $extra['creativity'] ?? 'Medium');
+      pedra_ai_log_job($image_id, $operation, 'done', $result_url, null, $new_image_id);
       $success_ct++;
 
     } catch (RuntimeException $e) {

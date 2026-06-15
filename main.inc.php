@@ -30,23 +30,12 @@ define('PEDRA_AI_OPERATIONS', serialize([
   'blur',
 ]));
 
-// Credit cost per operation. Furnish/renovation cost 2 credits on Medium, 1 on High.
-// All other operations cost 1 credit. Used for the manual credits counter.
-define('PEDRA_AI_CREDIT_COSTS', serialize([
-  'furnish'                         => ['medium' => 2, 'high' => 1, 'default' => 2],
-  'renovation'                      => ['medium' => 2, 'high' => 1, 'default' => 2],
-  'empty_room'                      => ['default' => 1],
-  'edit_via_prompt'                  => ['default' => 1],
-  'remove_object'                   => ['default' => 1],
-  'enhance'                         => ['default' => 1],
-  'enhance_and_correct_perspective' => ['default' => 1],
-  'sky_blue'                        => ['default' => 1],
-  'blur'                            => ['default' => 1],
-]));
 
 add_event_handler('init',                         'pedra_ai_init');
 add_event_handler('loc_begin_index',              'pedra_ai_assign_template_vars');
 add_event_handler('loc_after_page_header',        'pedra_ai_inject_widget');
+add_event_handler('loc_after_page_header',        'pedra_ai_inject_modal');
+add_event_handler('loc_end_index',                'pedra_ai_include_selection_action');
 add_event_handler('loc_begin_element_set_global', 'pedra_ai_batch_manager_register');
 add_event_handler('element_set_global_action',    'pedra_ai_batch_manager_action');
 add_event_handler('loc_begin_admin',              'pedra_ai_admin_menu');
@@ -71,10 +60,9 @@ function pedra_ai_inject_widget()
     return;
   }
 
-  $jobs_url        = get_absolute_root_url() . 'plugins/pedra_ai/jobs.php';
+  $jobs_url         = get_absolute_root_url() . 'plugins/pedra_ai/jobs.php';
   $jobs_url_credits = $jobs_url . '?credits=1';
-  $stored_credits  = ($conf['pedra_ai_credits'] ?? '') !== '' ? (int) $conf['pedra_ai_credits'] : null;
-  $config_url      = htmlspecialchars(
+  $config_url       = htmlspecialchars(
     get_root_url() . 'admin.php?page=plugin&section=pedra_ai/admin.php'
   );
 
@@ -85,9 +73,7 @@ function pedra_ai_inject_widget()
   $label_credits_pfx = l10n('credits remaining');
   $label_free_note   = l10n('Free plan — limited credits');
 
-  $badge_html = $stored_credits !== null
-    ? '<span id="pedra-credit-badge" title="' . $label_credits_pfx . '">' . $stored_credits . '</span>'
-    : '<span id="pedra-credit-badge" style="display:none"></span>';
+  $badge_html = '<span id="pedra-credit-badge" style="display:none"></span>';
 
   echo <<<HTML
 <div id="pedra-ai-widget">
@@ -171,7 +157,17 @@ function pedra_ai_inject_widget()
     $('#pedra-credits-line').text(line);
     // Update batch manager panel if present
     $('#pedra-batch-credits').text(credits + ' ' + labelCreditsPfx);
+    // Update modal footer
+    var modalLine = document.getElementById('pedra-modal-credits-line');
+    if (modalLine) modalLine.textContent = line;
   }
+
+  // Pre-fetch credits on page load so badge and modal are ready immediately
+  $.getJSON(JOBS_CREDITS_URL, function(data) {
+    if (data.live_credits !== null && data.live_credits !== undefined) {
+      updateCredits(data.live_plan, data.live_credits);
+    }
+  });
 
   $('#pedra-widget-btn').on('click', function() {
     isOpen = !isOpen;
@@ -180,20 +176,9 @@ function pedra_ai_inject_widget()
     $(this).attr('aria-expanded', isOpen);
 
     if (isOpen) {
-      // 1. Fetch jobs immediately (fast, no credit API call)
+      // Fetch jobs (fast DB query, no Pedra API call — credits already pre-fetched on page load)
       $.getJSON(JOBS_URL, function(data) {
         $('#pedra-jobs-list').html(renderJobs(data.jobs));
-        // Show stored credits while waiting for live fetch
-        if (data.remaining_credits !== null) {
-          updateCredits(null, data.remaining_credits);
-        }
-      });
-
-      // 2. Fetch live credits from Pedra API in background
-      $.getJSON(JOBS_CREDITS_URL, function(data) {
-        if (data.live_credits !== null && data.live_credits !== undefined) {
-          updateCredits(data.live_plan, data.live_credits);
-        }
       });
     }
   });
@@ -209,6 +194,214 @@ function pedra_ai_inject_widget()
 })(jQuery);
 </script>
 HTML;
+}
+
+function pedra_ai_include_selection_action()
+{
+  global $template, $conf;
+
+  if (!is_admin() || empty($conf['pedra_ai_api_key'])) {
+    return;
+  }
+
+  $template->func_combine_script(array(
+    'id' => 'pedra-ai-photo-selection-action',
+    'path' => 'plugins/pedra_ai/js/photo-selection-action.js',
+    'version' => '1.2.1',
+    'load' => 'footer',
+  ), null);
+}
+
+function pedra_ai_inject_modal()
+{
+  global $conf;
+
+  if (!is_admin() || empty($conf['pedra_ai_api_key'])) {
+    return;
+  }
+
+  $ajax_url     = get_root_url() . 'plugins/pedra_ai/ajax.php';
+  $token        = hash_hmac('md5', $conf['pedra_ai_api_key'], $conf['secret_key']);
+  $server_ready = !empty($conf['pedra_ai_server_url']) && !empty($conf['pedra_ai_server_token']);
+
+  $boot = array(
+    'ajax_url'          => $ajax_url,
+    'token'             => $token,
+    'server_configured' => $server_ready,
+    'i18n' => array(
+      'photoSelected'        => l10n('%d photo selected'),
+      'photosSelected'       => l10n('%d photos selected'),
+      'sending'              => l10n('%d photo(s) sent to Pedra AI… (~30s per photo)'),
+      'done'                 => l10n('Processing complete. Check the widget above to see results.'),
+      'networkError'         => l10n('Network error: '),
+      'promptPlaceholder'    => l10n('Describe modifications...'),
+      'blurPlaceholder'      => l10n('faces, license plates...'),
+      'promptPlaceholderEsc' => l10n('Describe modifications...'),
+      'blurPlaceholderEsc'   => l10n('faces, license plates...'),
+    ),
+    'video_i18n' => array(
+      'dragHint'         => l10n('Drag to reorder'),
+      'sending'          => l10n('Submitting video job...'),
+      'done'             => l10n('Video job submitted. Processing in background.'),
+      'noServer'         => l10n('Processing server not configured. Set Server URL and Token in Pedra AI settings.'),
+      'networkError'     => l10n('Network error: '),
+      'creditNote'       => l10n('%d non-static frame(s) x 5 credits = %t credits'),
+      'creditNoteStatic' => l10n('All frames are static - 0 credits'),
+    ),
+    'style_labels' => array(
+      'Modern' => l10n('Modern'), 'Minimalist' => l10n('Minimalist'),
+      'Scandinavian' => l10n('Scandinavian'), 'Industrial' => l10n('Industrial'),
+      'Bohemian' => l10n('Bohemian'), 'Mid-century modern' => l10n('Mid-century modern'),
+      'Traditional' => l10n('Traditional'), 'Mediterranean' => l10n('Mediterranean'),
+      'Coastal' => l10n('Coastal'), 'Rustic' => l10n('Rustic'),
+      'Farmhouse' => l10n('Farmhouse'), 'Contemporary' => l10n('Contemporary'),
+    ),
+    'room_labels' => array(
+      'Bedroom' => l10n('Bedroom'),
+      'Living room' => l10n('Living room'),
+      'Kitchen' => l10n('Kitchen'),
+      'Office' => l10n('Office'),
+      'Terrace' => l10n('Terrace'),
+      'Dining room' => l10n('Dining room'),
+      'Bathroom' => l10n('Bathroom'),
+      'Entrance' => l10n('Entrance'),
+      'Kitchen + Living room' => l10n('Kitchen + Living room'),
+      'Dining + Living room' => l10n('Dining + Living room'),
+      'House' => l10n('House'),
+    ),
+  );
+
+  $root = get_root_url();
+  $h = function($s) { return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8'); };
+
+  echo '<script>window.PEDRA_AI_BOOT=' . json_encode($boot) . ';</script>';
+  echo '<link rel="stylesheet" href="' . $h($root . 'plugins/pedra_ai/css/modal.css') . '">';
+  echo '<script defer src="' . $h($root . 'plugins/pedra_ai/js/modal.js?v=1.3.0') . '"></script>';
+
+  $icon_bolt = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-3px;margin-right:6px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+  $icon_vid  = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px;margin-right:6px"><rect x="2" y="7" width="20" height="15" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>';
+
+  $style_opts = array('Modern','Minimalist','Scandinavian','Industrial','Bohemian','Mid-century modern','Traditional','Mediterranean','Coastal','Rustic','Farmhouse','Contemporary');
+  $room_opts  = array('Bedroom','Living room','Kitchen','Office','Terrace','Dining room','Bathroom','Entrance','Kitchen + Living room','Dining + Living room','House');
+
+  $style_html = '';
+  foreach ($style_opts as $sv) {
+    $style_html .= '<option value="' . $h($sv) . '">' . $h(l10n($sv)) . '</option>';
+  }
+  $room_html = '';
+  foreach ($room_opts as $rv) {
+    $room_html .= '<option value="' . $h($rv) . '">' . $h(l10n($rv)) . '</option>';
+  }
+  $op_map = array(
+    'enhance' => 'General photo enhancement',
+    'furnish' => 'Add virtual furniture to an empty room',
+    'empty_room' => 'Remove furniture from a room',
+    'renovation' => 'Simulate a renovation',
+    'edit_via_prompt' => 'Modify via text prompt (prompt field required)',
+    'remove_object' => 'Remove an unwanted object',
+    'enhance_and_correct_perspective' => 'Enhancement + perspective correction',
+    'sky_blue' => 'Replace sky with blue sky',
+    'blur' => 'Background blur',
+  );
+  $ops_html = '';
+  foreach ($op_map as $ov => $ol) {
+    $ops_html .= '<option value="' . $h($ov) . '">' . $h(l10n($ol)) . '</option>';
+  }
+
+  echo '
+<div id="pedra-ai-modal" class="pedra-modal-overlay">
+  <div class="pedra-modal-box">
+    <h3 class="pedra-modal-title">' . $icon_bolt . $h(l10n('Pedra AI — Process photos')) . '</h3>
+    <p id="pedra-modal-subtitle" class="pedra-modal-sub"></p>
+    <label class="pedra-modal-label" style="margin-top:14px">' . $h(l10n('Operation')) . '</label>
+    <select id="pedra-op" class="pedra-select" style="width:100%;margin-top:6px" onchange="pedraUpdateFields()">' . $ops_html . '</select>
+    <div id="pedra-style-row" style="display:none;margin-top:12px">
+      <label class="pedra-modal-label">' . $h(l10n('Style')) . '</label>
+      <select id="pedra-style" class="pedra-select" style="width:100%;margin-top:6px">' . $style_html . '</select>
+    </div>
+    <div id="pedra-roomtype-row" style="display:none;margin-top:12px">
+      <label class="pedra-modal-label">' . $h(l10n('Room type')) . '</label>
+      <select id="pedra-roomtype" class="pedra-select" style="width:100%;margin-top:6px">' . $room_html . '</select>
+    </div>
+    <div id="pedra-creativity-row" style="display:none;margin-top:12px">
+      <label class="pedra-modal-label">' . $h(l10n('Creativity')) . '</label>
+      <select id="pedra-creativity" class="pedra-select" style="width:100%;margin-top:6px">
+        <option value="Medium" selected>' . $h(l10n('Medium (2 credits)')) . '</option>
+        <option value="High">' . $h(l10n('High - faster (1 credit)')) . '</option>
+      </select>
+    </div>
+    <div id="pedra-windows-row" style="display:none;margin-top:10px">
+      <label class="pedra-modal-check"><input type="checkbox" id="pedra-preserve-windows"> ' . $h(l10n('Preserve windows')) . '</label>
+    </div>
+    <div id="pedra-reno-furnish-row" style="display:none;margin-top:6px">
+      <label class="pedra-modal-check"><input type="checkbox" id="pedra-reno-furnish" onchange="pedraUpdateFields()"> ' . $h(l10n('Add furniture after renovation')) . '</label>
+    </div>
+    <div id="pedra-preserve-row" style="display:none;margin-top:10px">
+      <label class="pedra-modal-check"><input type="checkbox" id="pedra-preserve-framing"> ' . $h(l10n('Preserve original framing')) . '</label>
+    </div>
+    <div id="pedra-blur-row" style="display:none;margin-top:12px">
+      <label class="pedra-modal-label">' . $h(l10n('Objects to blur')) . ' <span style="color:#c5221f">*</span></label>
+      <input type="text" id="pedra-blur-objects" class="pedra-modal-input" placeholder="' . $h(l10n('e.g. faces, license plates')) . '" style="margin-top:6px">
+    </div>
+    <div id="pedra-prompt-row" style="display:none;margin-top:12px">
+      <label class="pedra-modal-label">' . $h(l10n('Prompt')) . ' <span style="color:#c5221f">*</span></label>
+      <input type="text" id="pedra-prompt" class="pedra-modal-input" placeholder="' . $h(l10n('Describe modifications...')) . '" style="margin-top:6px">
+    </div>
+    <div id="pedra-per-photo-wrap" style="display:none;margin-top:12px">
+      <div class="pedra-apply-all-row" id="pedra-apply-all-row">
+        <span class="pedra-apply-all-label">' . $h(l10n('Apply to all')) . '</span>
+        <select id="pedra-all-style" class="pedra-apply-select" style="display:none">' . $style_html . '</select>
+        <select id="pedra-all-roomtype" class="pedra-apply-select" style="display:none">' . $room_html . '</select>
+        <input type="text" id="pedra-all-text" class="pedra-apply-input" placeholder="" style="display:none">
+        <button class="pedra-apply-btn" onclick="pedraApplyToAll()">' . $h(l10n('Apply')) . ' &#x25B6;</button>
+      </div>
+      <div id="pedra-photo-rows" class="pedra-photo-rows"></div>
+    </div>
+    <label class="pedra-modal-label" style="margin-top:14px">' . $h(l10n('Save mode')) . '</label>
+    <div class="pedra-modal-modes">
+      <label class="pedra-modal-radio">
+        <input type="radio" name="pedra-save" value="new" checked>
+        <span>' . $h(l10n('Save as new photo')) . '</span>
+        <small>' . $h(l10n('New photo — original is kept')) . '</small>
+      </label>
+      <label class="pedra-modal-radio">
+        <input type="radio" name="pedra-save" value="overwrite">
+        <span>' . $h(l10n('Overwrite original photo')) . '</span>
+        <small>' . $h(l10n('Overwrite — irreversible')) . '</small>
+      </label>
+    </div>
+    <div id="pedra-status" class="pedra-modal-status"></div>
+    <div class="pedra-modal-actions" style="margin-top:20px">
+      <span id="pedra-modal-credits-line" style="font-size:11px;color:#888;margin-right:auto;align-self:center"></span>
+      <button class="pedra-btn-cancel" onclick="PedraAI.close()">' . $h(l10n('Cancel')) . '</button>
+      <button class="pedra-run-btn" id="pedra-run-btn" onclick="pedraRun()">' . $icon_bolt . $h(l10n('Launch processing')) . '</button>
+    </div>
+  </div>
+</div>
+<div id="pedra-ai-video-modal" class="pedra-modal-overlay">
+  <div class="pedra-modal-box pedra-modal-video">
+    <h3 class="pedra-modal-title">' . $icon_vid . $h(l10n('Pedra AI — Create video')) . '</h3>
+    <p class="pedra-modal-sub" id="pedra-video-subtitle"></p>
+    <div id="pedra-video-photo-rows" class="pedra-video-rows" style="margin-top:10px"></div>
+    <div class="pedra-video-globals">
+      <label class="pedra-modal-check" style="margin-bottom:8px">
+        <input type="checkbox" id="pedra-video-vertical"> ' . $h(l10n('Portrait format (vertical)')) . '
+      </label>
+      <input type="text" id="pedra-video-ending-title"    class="pedra-modal-input" placeholder="' . $h(l10n('Ending title (optional)')) . '" style="margin-bottom:6px">
+      <input type="text" id="pedra-video-ending-subtitle" class="pedra-modal-input" placeholder="' . $h(l10n('Ending subtitle (optional)')) . '" style="margin-bottom:6px">
+      <input type="text" id="pedra-video-prop-chars"      class="pedra-modal-input" placeholder="' . $h(l10n('Property info (optional)')) . '">
+    </div>
+    <div id="pedra-video-credit-note" class="pedra-video-credit-note"></div>
+    <div id="pedra-video-status" class="pedra-modal-status" style="margin-top:10px"></div>
+    <div class="pedra-modal-actions" style="margin-top:16px">
+      <button class="pedra-btn-cancel" onclick="PedraAI.closeVideo()">' . $h(l10n('Cancel')) . '</button>
+      <button class="pedra-run-btn" id="pedra-video-run-btn" onclick="pedraVideoRun()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        ' . $h(l10n('Create video')) . '
+      </button>
+    </div>
+  </div>
+</div>';
 }
 
 function pedra_ai_assign_template_vars()
@@ -287,16 +480,10 @@ function pedra_ai_get_action_html(): string
   $save_mode   = $conf['pedra_ai_save_mode']  ?? 'new';
   $suffix      = htmlspecialchars($conf['pedra_ai_suffix'] ?? '_pedra', ENT_QUOTES);
 
-  $credits_conf = ($conf['pedra_ai_credits'] ?? '') !== '' ? (int) $conf['pedra_ai_credits'] : null;
-  $credits_display = $credits_conf !== null
-    ? '<span id="pedra-batch-credits" style="margin-left:8px;color:#888;font-size:12px">'
-      . $credits_conf . ' ' . l10n('credits remaining') . '</span>'
-    : '<span id="pedra-batch-credits" style="display:none"></span>';
-
   $html  = '<div class="pedra-ai-action" style="padding:10px 0">';
   $html .= '<p style="margin:0 0 8px;font-size:12px;color:#555">'
          . l10n('Credits will be fetched automatically when you open the ⚡ widget.')
-         . $credits_display . '</p>';
+         . '<span id="pedra-batch-credits" style="display:none"></span></p>';
   $html .= '<label style="display:block;margin-bottom:8px"><strong>' . l10n('Operation') . ':</strong> ';
   $html .= '<select name="pedra_ai_op" style="margin-left:6px">';
 

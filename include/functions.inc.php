@@ -228,7 +228,6 @@ SELECT category_id
 
 /**
  * Log a Pedra AI job to the tracking table.
- * When status is 'done', auto-decrements the pedra_ai_credits counter if it is set.
  *
  * @param int         $image_id       Source Piwigo image ID
  * @param string      $operation      Pedra operation name
@@ -236,7 +235,6 @@ SELECT category_id
  * @param string|null $url            Result URL (Pedra CDN)
  * @param string|null $error          Error message
  * @param int|null    $new_image_id   New Piwigo image ID after saving
- * @param string      $creativity     Creativity level (for credit cost calculation)
  * @param string|null $job_id         External job ID sent to processing server
  * @param string|null $server_job_id  Job ID returned by processing server
  * @return int  Inserted row ID
@@ -248,7 +246,6 @@ function pedra_ai_log_job(
   ?string $url,
   ?string $error,
   ?int $new_image_id = null,
-  string $creativity = 'Medium',
   ?string $job_id = null,
   ?string $server_job_id = null
 ): int {
@@ -275,35 +272,5 @@ INSERT INTO ' . PEDRA_AI_JOBS_TABLE . '
 ;';
 
   pwg_query($query);
-  $inserted_id = (int) pwg_db_insert_id();
-
-  // Auto-decrement credit counter on successful jobs (only if tracking is enabled)
-  if ($status === 'done') {
-    pedra_ai_decrement_credits($operation, $creativity);
-  }
-
-  return $inserted_id;
-}
-
-/**
- * Decrement the pedra_ai_credits counter by the cost of the given operation.
- * Does nothing if the counter is not configured (empty string).
- */
-function pedra_ai_decrement_credits(string $operation, string $creativity = 'Medium'): void
-{
-  global $conf;
-
-  $current = $conf['pedra_ai_credits'] ?? '';
-  if ($current === '' || $current === null) {
-    return;
-  }
-
-  $costs    = unserialize(PEDRA_AI_CREDIT_COSTS);
-  $op_costs = $costs[$operation] ?? ['default' => 1];
-  $key      = strtolower($creativity);
-  $cost     = $op_costs[$key] ?? $op_costs['default'] ?? 1;
-
-  $new_val = max(0, (int) $current - $cost);
-  conf_update_param('pedra_ai_credits', (string) $new_val, true);
-  $conf['pedra_ai_credits'] = (string) $new_val;
+  return (int) pwg_db_insert_id();
 }
